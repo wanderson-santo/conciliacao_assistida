@@ -1,0 +1,7 @@
+-r requirements.txt
+
+# SDKs oficiais dos provedores de IA suportados.
+# Instale apenas este arquivo se for usar `ia_modo=shadow|on`.
+google-genai>=1.0
+anthropic>=0.40
+cohere>=5.0
