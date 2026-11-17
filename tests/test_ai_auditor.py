@@ -445,6 +445,7 @@ def _config_pipeline(tmp_path, monkeypatch, *, razao, extrato, **overrides):
         arquivo_razao=str(caminho_razao),
         arquivo_extrato=str(caminho_extrato),
         arquivo_saida=str(tmp_path / "resultado.xlsx"),
+        revisao_db=str(tmp_path / "revisoes.db"),
         ia_cache_path=str(tmp_path / "cache_ia"),
         tolerancia=0.01,
         janela_dias=5,

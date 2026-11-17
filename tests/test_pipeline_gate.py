@@ -37,6 +37,7 @@ def _config(tmp_path, monkeypatch, *, razao=None, extrato=None, **overrides) -> 
         arquivo_razao=str(caminho_razao),
         arquivo_extrato=str(caminho_extrato),
         arquivo_saida=str(tmp_path / "resultado.xlsx"),
+        revisao_db=str(tmp_path / "revisoes.db"),
         tolerancia=0.01,
         janela_dias=5,
         max_candidatos=10,

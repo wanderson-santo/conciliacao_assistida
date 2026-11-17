@@ -93,6 +93,12 @@ class ConciliacaoConfig:
     ia_sugestoes_batch_size: int = 10
     ia_confianca_min_decisao: float = 0.6
 
+    # ── Revisão humana (Etapa 4) ──────────────────────────────────────────
+    # A fila de sugestões é persistida em SQLite por conjunto de arquivos
+    # (hash do Razão + hash do Extrato): reexecutar os mesmos arquivos
+    # preserva as decisões já tomadas pelo analista. Vazio = desligado.
+    revisao_db: str = "revisoes.db"
+
     # ── Pré-processamento ──────────────────────────────────────────────────────
     eliminar_anulados:   bool = True    # Executar etapa de eliminação de anulados
     periodo_anulacao:    str  = "M"     # "M"=mês, "Q"=trimestre, "Y"=ano

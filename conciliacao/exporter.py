@@ -4,6 +4,7 @@ Exportação dos resultados para Excel com múltiplas abas e formatação.
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 import pandas as pd
@@ -198,22 +199,49 @@ def _sugestoes_para_df(
     df_razao: pd.DataFrame,
     df_extrato: pd.DataFrame,
     config,
+    decisoes: dict | None = None,
 ) -> pd.DataFrame:
     """
     Converte as sugestões do residual em uma tabela pronta para o analista.
 
-    A aba mistura o ranking determinístico com o parecer do agente decisor
-    (colunas `*_IA`). Nenhuma linha representa um match aceito: todas estão
-    aguardando revisão humana.
+    A aba mistura o ranking determinístico, o parecer do agente decisor
+    (colunas `*_IA`) e, quando existem decisões humanas persistidas
+    (`decisoes`), o status da revisão com analista, comentário e ajuste.
+    Nenhuma linha representa um match aceito pelo motor.
     """
+    from conciliacao.review.store import (
+        chave_sugestao,
+        exibir_status,
+        linhas_de,
+    )
+
     linhas = []
     for sugestao in sugestoes or []:
         idx_razao = list(getattr(sugestao, "indices_origem", []) or [])
         idx_extrato = list(getattr(sugestao, "indices_alvo", []) or [])
         tipo = getattr(sugestao, "tipo", None)
+        linhas_razao = linhas_de(df_razao, idx_razao)
+        linhas_extrato = linhas_de(df_extrato, idx_extrato)
+
+        # Identidade estável usada pela fila de revisão (Etapa 4).
+        chave = chave_sugestao(tipo, linhas_razao, linhas_extrato)
+        registro = (decisoes or {}).get(chave)
+        if registro is None:
+            status, analista, comentario = "Aguardando revisão", "", ""
+            decidido_em, ajuste = "", ""
+        else:
+            status = exibir_status(registro.status)
+            analista = registro.analista or ""
+            comentario = registro.comentario or ""
+            decidido_em = registro.decidido_em or ""
+            ajuste = json.dumps(
+                registro.ajuste, ensure_ascii=False, sort_keys=True,
+                default=str) if registro.ajuste else ""
+
         linhas.append({
             "Ranking": getattr(sugestao, "ranking", 0),
             "Ranking_Origem": getattr(sugestao, "ranking_origem", "REGRA"),
+            "Chave": chave,
             "Tipo_Sugerido": getattr(tipo, "value", tipo),
             "Origem_Sugestao": getattr(sugestao, "origem", ""),
             "Fase": getattr(sugestao, "fase", 0),
@@ -241,7 +269,11 @@ def _sugestoes_para_df(
             "Nivel_Risco_IA": getattr(sugestao, "nivel_risco_ia", ""),
             "Justificativa_IA": getattr(sugestao, "justificativa_ia", ""),
             "Confianca_IA": getattr(sugestao, "confianca_ia", 0.0),
-            "Status": "Aguardando revisão",
+            "Status": status,
+            "Analista": analista,
+            "Comentario": comentario,
+            "Decidido_Em": decidido_em,
+            "Ajuste": ajuste,
         })
     return pd.DataFrame(linhas)
 
@@ -321,6 +353,11 @@ def _metadados_para_df(resultado) -> pd.DataFrame:
         {"Campo": "Total de Avisos de Auditoria", "Valor": len(resultado.avisos)},
         {"Campo": "Total de Candidatos Não Aceitos", "Valor": len(resultado.candidatos_rejeitados)},
         {"Campo": "Total de Sugestões",           "Valor": len(getattr(resultado, "sugestoes", []) or [])},
+        {"Campo": "Banco da Fila de Revisão",     "Valor": getattr(cfg, "revisao_db", "") or "(desligado)"},
+        {"Campo": "Status da Fila",               "Valor": (getattr(resultado, "estatisticas_revisao", None) or {}).get("status", "")},
+        {"Campo": "Sugestões na Fila",            "Valor": (getattr(resultado, "estatisticas_revisao", None) or {}).get("total_fila", "")},
+        {"Campo": "Revisões Pendentes",           "Valor": (getattr(resultado, "estatisticas_revisao", None) or {}).get("pendentes", "")},
+        {"Campo": "Revisões Decididas",           "Valor": (getattr(resultado, "estatisticas_revisao", None) or {}).get("decididas", "")},
     ]
     return pd.DataFrame(linhas)
 
@@ -405,7 +442,9 @@ def exportar_excel(
         if sugestoes:
             df_sugestoes = _sugestoes_para_df(
                 sugestoes, df_razao_original, df_extrato_original,
-                getattr(resultado, "config", None))
+                getattr(resultado, "config", None),
+                decisoes=getattr(resultado, "decisoes_revisao", None),
+            )
             df_sugestoes.to_excel(
                 writer, sheet_name="Sugestoes_Analista", index=False)
 

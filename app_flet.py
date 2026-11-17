@@ -196,6 +196,7 @@ def main(page: ft.Page):
         max_grupos_nm_input.value = "100"
         ia_sugestoes_escopo_dd.value = "apenas_gate"
         ia_sugestoes_max_input.value = "100"
+        revisao_db_input.value = "revisoes.db"
 
         for dd in (aba_razao_dd, col_data_razao_dd, col_valor_razao_dd, col_texto_razao_dd, col_id_razao_dd,
                    aba_extrato_dd, col_data_extrato_dd, col_valor_extrato_dd, col_texto_extrato_dd, col_id_extrato_dd):
@@ -316,6 +317,17 @@ def main(page: ft.Page):
         label="Máx. sugestões enviadas à IA (0 = sem limite)",
         value="100",
         width=220,
+    )
+
+    # ── Revisão humana (fila de decisões) ─────────────────────────────────
+    # As decisões (status, analista, comentário, ajuste) ficam em SQLite e
+    # são registradas pela CLI `python -m conciliacao.review`.
+    revisao_db_input = ft.TextField(
+        label="Banco da fila de revisão (SQLite)",
+        value="revisoes.db",
+        width=220,
+        tooltip="Persiste as decisões do analista por conjunto de arquivos. "
+                "Vazio = desligar a persistência.",
     )
 
     # ── Mapeamento dinâmico de colunas ──────────────────────────────────
@@ -540,6 +552,8 @@ def main(page: ft.Page):
                     _validar_numero(ia_sugestoes_max_input.value,
                                     "Máx. sugestões enviadas à IA", int,
                                     minimo=0)),
+                # Revisão humana (Etapa 4)
+                revisao_db=(revisao_db_input.value or "").strip(),
                 # Mapeamento dinâmico de colunas (nomes reais escolhidos pelo usuário)
                 coluna_data_razao=col_data_razao_dd.value,
                 coluna_valor_razao=col_valor_razao_dd.value,
@@ -668,6 +682,9 @@ def main(page: ft.Page):
                     max_grupos_nm_input,
                     ia_sugestoes_escopo_dd,
                     ia_sugestoes_max_input,
+                    ft.Divider(width=1),
+                    ft.Text("Revisão Humana", size=16, weight="bold"),
+                    revisao_db_input,
                 ], width=300),
 
                 ft.VerticalDivider(width=1),

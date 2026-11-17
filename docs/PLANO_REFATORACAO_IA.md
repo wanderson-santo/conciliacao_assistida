@@ -80,12 +80,16 @@ classifica, explica e ranqueia candidatos já calculados pelo código.
       e integração no pipeline.
 - [ ] Calibração do ranking e dos limites com casos reais rotulados.
 
-### Etapa 4 — Revisão humana
+### Etapa 4 — Revisão humana (concluída)
 
-- [ ] Persistência por execução (SQLite ou Parquet).
-- [ ] Fila de revisão com status `pendente/aprovado/rejeitado/ajustado`.
-- [ ] Registro de analista, timestamp e comentário.
-- [ ] Reexportação do Excel com decisões humanas.
+- [x] Persistência por execução (SQLite via `sqlite3` stdlib, sem dependência
+      nova; tabela `execucoes` + `revisoes` + `historico`).
+- [x] Fila de revisão com status `pendente/aprovado/rejeitado/ajustado`.
+- [x] Registro de analista, timestamp e comentário (histórico de transições).
+- [x] Reexportação do Excel com decisões humanas
+      (`conciliacao/review/excel.py` grava colunas na aba
+      `Sugestoes_Analista` de um Excel já gerado).
+- [ ] Aplicar decisões `aprovado` de volta como matches no motor (próximo passo).
 
 ### Etapa 5 — Qualidade e operação
 
@@ -119,7 +123,30 @@ conciliacao/ai/
 conciliacao/suggestions/
 ├── __init__.py
 └── generator.py         # candidatos determinísticos para o residual
+
+conciliacao/review/
+├── __init__.py
+├── store.py              # persistência SQLite (execuções + decisões + histórico)
+├── fila.py               # API de decisão (status, analista, ajuste, reversão)
+├── excel.py              # reexportação de decisões em Excel existente
+├── cli.py                # `python -m conciliacao.review`
+└── __main__.py
 ```
+
+## Decisões tomadas na Etapa 4
+
+1. Persistência em **SQLite (stdlib)**, uma tabela por conceito (execuções,
+   decisões, histórico) — evita dependência nova.
+2. Identidade da sugestão: **tipo + linhas originais do Excel** (não posições
+   de DataFrame). Decisões sobrevivem a reexecuções com os mesmos arquivos.
+3. Decisão registrada **nunca** sobrescreve a anterior sem via explícita:
+   a nova execução renova os dados do candidato e preserva o status humano.
+4. Status decidir exigir analista identificado; `ajustado` exige o ajuste;
+   `pendente` reverte.
+5. Reexportação do Excel por **casamento chave (tipo + linhas)** — sem
+   SQL, apenas lendo a aba já existente.
+6. Aprovação (`aprovado`) hoje é **registro/registro de auditoria**: a
+   conciliação em si não injeta o match. A aplicação no motor fica em aberto.
 
 ## Decisões tomadas na Etapa 3
 
@@ -148,6 +175,8 @@ conciliacao/suggestions/
 ## Decisões pendentes
 
 1. Restrições formais de LGPD/segredo financeiro (DPA, retenção, região).
-2. UI oficial da revisão humana (Streamlit vs. Flet).
+2. UI oficial da revisão humana (Streamlit vs. Flet) — hoje existe um controle
+   na sidebar/Flet e a decisão via CLI `python -m conciliacao.review`.
 3. Limite de custo por execução e orçamento mensal.
 4. Conjunto dourado para medir precisão da classificação em `shadow`.
+5. Aplicação de decisões `aprovado`/`ajustado` como matches no motor.

@@ -155,6 +155,20 @@ with st.sidebar:
             "Confiança mínima do decisor para reordenar",
             0.0, 1.0, 0.6, 0.05)
 
+    with st.expander("🧑‍⚖️ Revisão Humana (Fila de Decisões)"):
+        st.caption(
+            "As sugestões são persistidas em SQLite por conjunto de "
+            "arquivos: reexecutar os mesmos planos preserva as decisões já "
+            "tomadas. Decisões são registradas pela CLI "
+            "`python -m conciliacao.review` e reaparecem na aba "
+            "Sugestoes_Analista (status, analista, comentário e ajuste)."
+        )
+        revisao_db = st.text_input(
+            "Banco da fila de revisão (SQLite)",
+            value="revisoes.db",
+            help="Deixe vazio para desligar a persistência da fila.",
+        )
+
     with st.expander("🧠 Pesos do Scoring"):
         p_valor = st.slider("Peso Valor", 0, 200, 100)
         p_data = st.slider("Peso Data", 0, 200, 10)
@@ -277,6 +291,8 @@ if st.button("🚀 Iniciar Conciliação Dinâmica", type="primary", use_contain
                 ia_sugestoes_max=int(ia_sugestoes_max),
                 ia_confianca_min_decisao=float(
                     ia_confianca_min_decisao),
+                # Revisão humana (Etapa 4)
+                revisao_db=revisao_db.strip(),
                 # Mapeamento de Colunas
                 coluna_data_razao=map_razao['data'],
                 coluna_valor_razao=map_razao['valor'],

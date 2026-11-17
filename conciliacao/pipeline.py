@@ -64,12 +64,19 @@ class ResultadoFinal:
     estatisticas_auditoria: dict = field(default_factory=dict)
     estatisticas_sugestoes: dict = field(default_factory=dict)
     estatisticas_decisor:   dict = field(default_factory=dict)
+    estatisticas_revisao:   dict = field(default_factory=dict)
 
     # ── Sugestões para o residual (fila de revisão do analista) ──────────
     # Candidatos determinísticos (1:1, 1:N, N:1 e N:M limitado) para os
     # pendentes finais, incluindo os que o gate recusou. Nada aqui é
     # auto-conciliado; o agente decisor apenas ranqueia/explica.
     sugestoes:              list = field(default_factory=list)
+
+    # ── Decisões humanas já registradas na fila (Etapa 4) ────────────────
+    # Chave estável da sugestão -> registro da fila (status, analista,
+    # comentário, ajuste). Preenchido quando `config.revisao_db` está
+    # ativo; a exportação grava essas colunas em `Sugestoes_Analista`.
+    decisoes_revisao:       dict = field(default_factory=dict)
 
     # ── Metadados para rastreabilidade ────────────────────────────────────
     config:                 ConciliacaoConfig | None = None
@@ -162,6 +169,12 @@ class PipelineConciliacao:
         # Etapa 3: sugestões determinísticas para o residual + ranking do
         # agente decisor. Também não altera matches nem pendentes.
         self._executar_sugestoes(resultado, df_razao, df_extrato)
+
+        # Etapa 4: persistência da fila de revisão humana. Grava as
+        # sugestões em SQLite preservando as decisões já tomadas e traz de
+        # volta o status de cada uma para a exportação. Também não altera
+        # matches nem pendentes.
+        self._persistir_revisao(resultado, df_razao, df_extrato)
         return resultado
 
     def _executar_classificacao_ia(
@@ -431,6 +444,56 @@ class PipelineConciliacao:
             estatisticas.get("cache_hits", 0),
             estatisticas.get("erros", 0),
             estatisticas.get("custo_estimado_usd"),
+        )
+
+    def _persistir_revisao(
+        self,
+        resultado: ResultadoFinal,
+        df_razao: pd.DataFrame,
+        df_extrato: pd.DataFrame,
+    ) -> None:
+        """
+        Etapa 4: grava a fila de revisão humana em SQLite e traz de volta
+        as decisões já registradas.
+
+        Nunca altera matches, pendentes ou sugestões: só registra e lê a
+        fila. Qualquer falha (caminho inválido, banco corrompido, permissão)
+        vira aviso e a execução segue normalmente sem persistência.
+        """
+        cfg = self.config
+        caminho = (getattr(cfg, "revisao_db", "") or "").strip()
+        if not caminho:
+            resultado.estatisticas_revisao = {"status": "desligado"}
+            return
+
+        from conciliacao.review import FilaRevisao
+
+        try:
+            with FilaRevisao(caminho) as fila:
+                estatisticas = fila.sincronizar(
+                    resultado, df_razao, df_extrato)
+                resultado.decisoes_revisao = fila.decisoes()
+        except Exception as exc:
+            resultado.estatisticas_revisao = {
+                "status": "erro",
+                "arquivo_db": caminho,
+                "erro": str(exc),
+            }
+            resultado.avisos.append(
+                f"[Revisão] Falha ao gravar a fila em '{caminho}': {exc}. "
+                f"A execução segue sem persistência das decisões humanas.")
+            logger.warning("Falha ao persistir a fila de revisão: %s", exc)
+            return
+
+        resultado.estatisticas_revisao = estatisticas
+        logger.info(
+            "Fila de revisão: total=%s pendentes=%s decididas=%s "
+            "fora_da_fila=%s db=%s",
+            estatisticas.get("total_fila"),
+            estatisticas.get("pendentes"),
+            estatisticas.get("decididas"),
+            estatisticas.get("fora_da_fila"),
+            caminho,
         )
 
     def _executar_fases_sequenciais(

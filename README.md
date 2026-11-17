@@ -77,6 +77,14 @@ meu_projeto/
 │   │   ├── __init__.py
 │   │   └── generator.py
 │   │
+│   ├── review/
+│   │   ├── __init__.py
+│   │   ├── store.py        # persistência SQLite da fila
+│   │   ├── fila.py         # API de decisão (status/analista/histórico)
+│   │   ├── excel.py        # reexportação de decisões no Excel
+│   │   ├── cli.py          # python -m conciliacao.review
+│   │   └── __main__.py
+│   │
 │   └── solvers/
 │       ├── __init__.py
 │       └── solver_factory.py
@@ -102,6 +110,10 @@ meu_projeto/
 | `loader.py` | Leitura e validação dos arquivos |
 | `solver_factory.py` | Seleção do solver adequado |
 | `suggestions/generator.py` | Candidatos determinísticos para o residual |
+| `review/store.py` | Persistência SQLite da fila de revisão |
+| `review/fila.py` | Decisões do analista (status, comentário, histórico) |
+| `review/excel.py` | Reexportação de decisões em Excel existente |
+| `review/cli.py` | CLI `python -m conciliacao.review` |
 | `ai/agents/` | Classificador, auditor e decisor (opcional) |
 
 ---
@@ -391,6 +403,76 @@ motivos continuam disponíveis. A telemetria do decisor aparece na aba
 
 ---
 
+## 4.2 Revisão Humana (fila de decisões)
+
+O motor **não decide sozinho**. Tudo que não passou no gate (e todo o
+residual gerado pelo módulo de sugestões) vai para uma fila persistida em
+**SQLite** (`conciliacao/review/`), onde o analista registra a decisão com
+**status, identificação, comentário, ajuste e histórico**.
+
+A fila é indexada por **conjunto de arquivos** (hash do Razão + hash do
+Extrato) e cada sugestão tem uma **chave estável** calculada a partir do
+tipo e das **linhas originais do Excel**. Assim, reexecutar os mesmos
+planos **preserva as decisões já tomadas** — nada se perde entre rodadas.
+
+### Status
+
+| Status | Significado |
+|---|---|
+| `pendente` | Aguardando revisão (estado inicial de toda sugestão) |
+| `aprovado` | Analista validou o pareamento |
+| `rejeitado` | Analista descartou o candidato |
+| `ajustado` | Analista corrigiu o candidato (exige o JSON do ajuste) |
+| `pendente` (de volta) | Reversão de uma decisão; limpa analista/comentário/ajuste |
+
+Estados decididos **exigem** `analista`. Toda transição é gravada na tabela
+`historico` com timestamp (`python -m conciliacao.review historico --chave ...`).
+
+### Fluxo típico
+
+```bash
+# 1. Rodar a conciliação (UI ou pipeline) → gera o banco e o Excel
+python app.py
+
+# 2. Ver a fila
+python -m conciliacao.review resumo
+python -m conciliacao.review listar
+
+# 3. Registrar decisões (posição da listagem ou chave)
+python -m conciliacao.review decidir --ordem 1 --status aprovado \
+    --analista "Maria" --comentario "Conferido no extrato"
+python -m conciliacao.review decidir --ordem 4 --status ajustado \
+    --analista "João" --ajuste '{"indices_alvo": [10, 11]}'
+
+# 4. Atualizar um Excel já gerado sem rodar a conciliação de novo
+python -m conciliacao.review reexportar Resultado_Conciliacao.xlsx
+```
+
+Na próxima execução, o pipeline recarrega as decisões e a aba
+`Sugestoes_Analista` já sai com `Status`, `Analista`, `Comentario`,
+`Decidido_Em` e `Ajuste` preenchidos (rótulos exibidos: `Aprovado`,
+`Rejeitado`, `Ajustado`, `Aguardando revisão`).
+
+### Parâmetro
+
+| Parâmetro | Padrão | Significado |
+|---|---|---|
+| `revisao_db` | `revisoes.db` | Caminho do SQLite da fila. Vazio = desligado (nenhum arquivo é criado) |
+
+Falhas ao gravar (caminho inválido, permissão) viram aviso em
+`Avisos_Auditoria` e a execução segue normalmente: a persistência nunca
+interrompe a conciliação.
+
+### O que a decisão **não** faz hoje
+
+Registrar `aprovado` **não** injeta automaticamente o match no resultado —
+a conciliação segue exatamente igual, e a decisão é um registro de
+auditoria que orienta o analista e alimenta a exportação. Aplicar
+decisões aprovadas de volta no motor (com rastro de quem aprovou) é a
+próxima evolução natural desta etapa.
+
+---
+
 ## 5. Configuração do Ambiente
 
 ### Pré-Requisitos
@@ -640,10 +722,14 @@ Fila de revisão humana com todos os candidatos do residual:
 | `Motivos` | Por que não foi auto-aceito |
 | `Prioridade_IA`, `Recomendacao_IA`, `Nivel_Risco_IA` | Parecer do decisor |
 | `Justificativa_IA`, `Confianca_IA` | Explicação e confiança do decisor |
-| `Status` | `Aguardando revisão` |
+| `Chave` | Identidade estável da sugestão (tipo + linhas) |
+| `Status` | `Aguardando revisão`, `Aprovado`, `Rejeitado` ou `Ajustado` |
+| `Analista`, `Comentario`, `Decidido_Em` | Quem decidiu, quando e por quê |
+| `Ajuste` | JSON com o ajuste feito pelo analista (se `Ajustado`) |
 
 Nenhuma linha desta aba representa um match aceito. A decisão continua
-sendo do analista.
+sendo do analista — e é persistida na fila descrita em
+[4.2 Revisão Humana](#42-revisão-humana-fila-de-decisões).
 
 ---
 
