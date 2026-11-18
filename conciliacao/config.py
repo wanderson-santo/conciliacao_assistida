@@ -63,6 +63,8 @@ class ConciliacaoConfig:
     ia_confianca_min_classificacao: float = 0.7
     ia_redigir_dados: bool = True
     ia_classificar_apenas_outros: bool = True
+    ia_max_tentativas: int = 3              # Tentativas com backoff exponencial
+    ia_custo_max_por_execucao_usd: float = 0.0  # 0.0 = sem limite
 
     # Auditoria/diagnóstico de matches (Etapa 2)
     # `ia_auditar_matches` controla QUAIS matches são enviados ao modelo:
@@ -98,6 +100,7 @@ class ConciliacaoConfig:
     # (hash do Razão + hash do Extrato): reexecutar os mesmos arquivos
     # preserva as decisões já tomadas pelo analista. Vazio = desligado.
     revisao_db: str = "revisoes.db"
+    aplicar_decisoes_revisao: bool = False  # Injeta decisões 'aprovado'/'ajustado' como matches no motor
 
     # ── Pré-processamento ──────────────────────────────────────────────────────
     eliminar_anulados:   bool = True    # Executar etapa de eliminação de anulados

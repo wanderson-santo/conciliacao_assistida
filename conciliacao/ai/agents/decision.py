@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 import numpy as np
 import pandas as pd
@@ -280,16 +281,32 @@ class DecisionAgent:
         ]
         prompt = self._montar_prompt(itens)
 
+        # Limite orçamentário de custo
+        limite_custo = float(getattr(self.config, "ia_custo_max_por_execucao_usd", 0.0) or 0.0)
+        custo_atual = estimar_custo(
+            getattr(self.provider, "nome", ""),
+            getattr(self.provider, "modelo", ""),
+            self.estatisticas["tokens_entrada"],
+            self.estatisticas["tokens_saida"],
+        ) or 0.0
+        if limite_custo > 0 and custo_atual >= limite_custo:
+            self.avisos.append(
+                f"[IA] Limite orçamentário de USD {limite_custo:.4f} atingido no decisor. "
+                "Mantendo o ranking determinístico.")
+            return
+
+        max_tentativas = max(int(getattr(self.config, "ia_max_tentativas", 3) or 3), 1)
         resposta = None
         ultimo_erro: Exception | None = None
-        for tentativa in range(2):
+        for tentativa in range(max_tentativas):
             try:
                 resposta = self.provider.gerar_json(
                     prompt, SCHEMA_SUGESTAO_RANKING, SISTEMA_DECISOR)
                 break
             except Exception as exc:
                 ultimo_erro = exc
-                if tentativa == 0:
+                if tentativa + 1 < max_tentativas:
+                    time.sleep(0.5 * (2 ** tentativa))
                     continue
 
         if resposta is None:

@@ -43,8 +43,8 @@ classifica, explica e ranqueia candidatos já calculados pelo código.
 - [x] Telemetria de chamadas/tokens/cache na aba `Agentes_IA`.
 - [x] Degradação graciosa: qualquer falha mantém as regras.
 - [x] Controles de IA nas UIs Streamlit e Flet.
-- [ ] Retry com backoff exponencial e limite de custo por execução
-      (hoje há apenas uma tentativa extra simples).
+- [x] Retry com backoff exponencial e limite de custo por execução
+      (`ia_max_tentativas`, `ia_custo_max_por_execucao_usd`).
 
 ### Etapa 2 — Auditor/diagnóstico de matches (concluída)
 
@@ -89,7 +89,11 @@ classifica, explica e ranqueia candidatos já calculados pelo código.
 - [x] Reexportação do Excel com decisões humanas
       (`conciliacao/review/excel.py` grava colunas na aba
       `Sugestoes_Analista` de um Excel já gerado).
-- [ ] Aplicar decisões `aprovado` de volta como matches no motor (próximo passo).
+- [x] Aplicar decisões `aprovado`/`ajustado` de volta como matches no motor
+      (`aplicar_decisoes_revisao=True` na Fase 0).
+- [x] Interface web interativa de revisão no Streamlit (`app.py`), permitindo
+      visualizar sugestões, filtrar, decidir (com analista/comentário/ajuste)
+      e reexportar o Excel ou reexecutar aplicando as decisões.
 
 ### Etapa 5 — Qualidade e operação
 
@@ -145,8 +149,9 @@ conciliacao/review/
    `pendente` reverte.
 5. Reexportação do Excel por **casamento chave (tipo + linhas)** — sem
    SQL, apenas lendo a aba já existente.
-6. Aprovação (`aprovado`) hoje é **registro/registro de auditoria**: a
-   conciliação em si não injeta o match. A aplicação no motor fica em aberto.
+6. Aplicação no motor: decisões `aprovado` e `ajustado` são injetadas
+   na Fase 0 quando `aplicar_decisoes_revisao=True`, travando os matches humanos
+   antes de qualquer heurística e consumindo as linhas correspondentes.
 
 ## Decisões tomadas na Etapa 3
 
@@ -175,8 +180,7 @@ conciliacao/review/
 ## Decisões pendentes
 
 1. Restrições formais de LGPD/segredo financeiro (DPA, retenção, região).
-2. UI oficial da revisão humana (Streamlit vs. Flet) — hoje existe um controle
-   na sidebar/Flet e a decisão via CLI `python -m conciliacao.review`.
-3. Limite de custo por execução e orçamento mensal.
-4. Conjunto dourado para medir precisão da classificação em `shadow`.
-5. Aplicação de decisões `aprovado`/`ajustado` como matches no motor.
+2. UI oficial da revisão humana (Streamlit agora conta com painel interativo
+   de revisão de sugestões, decisão e reexportação; CLI disponível como canal headless).
+3. Conjunto dourado para medir precisão da classificação em `shadow` (Etapa 5).
+4. Painel consolidado de métricas (precisão, recall, taxa de revisão humana).

@@ -38,6 +38,7 @@ _CONFIG_RASTREADA = (
     "max_itens_1n_auto", "max_dispersao_dias_1n",
     "sugerir_residual", "sugerir_nm", "max_grupos_nm",
     "ia_modo", "ia_provedor", "ia_modelo", "ia_sugestoes_escopo",
+    "aplicar_decisoes_revisao",
 )
 
 

@@ -329,6 +329,11 @@ def main(page: ft.Page):
         tooltip="Persiste as decisões do analista por conjunto de arquivos. "
                 "Vazio = desligar a persistência.",
     )
+    aplicar_decisoes_cb = ft.Checkbox(
+        label="Aplicar decisões como matches no motor",
+        value=False,
+        tooltip="Injeta decisões 'aprovado' e 'ajustado' como conciliações da Fase 0 ao reexecutar.",
+    )
 
     # ── Mapeamento dinâmico de colunas ──────────────────────────────────
     # A planilha do usuário pode ter qualquer nome de coluna para data,
@@ -554,6 +559,7 @@ def main(page: ft.Page):
                                     minimo=0)),
                 # Revisão humana (Etapa 4)
                 revisao_db=(revisao_db_input.value or "").strip(),
+                aplicar_decisoes_revisao=bool(aplicar_decisoes_cb.value),
                 # Mapeamento dinâmico de colunas (nomes reais escolhidos pelo usuário)
                 coluna_data_razao=col_data_razao_dd.value,
                 coluna_valor_razao=col_valor_razao_dd.value,
@@ -685,6 +691,7 @@ def main(page: ft.Page):
                     ft.Divider(width=1),
                     ft.Text("Revisão Humana", size=16, weight="bold"),
                     revisao_db_input,
+                    aplicar_decisoes_cb,
                 ], width=300),
 
                 ft.VerticalDivider(width=1),

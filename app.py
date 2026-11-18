@@ -14,6 +14,7 @@ from conciliacao.config import ConciliacaoConfig
 from conciliacao.pipeline import PipelineConciliacao
 from conciliacao.exporter import exportar_excel
 from conciliacao.preprocessing.loader import listar_abas_excel, ler_colunas_aba
+from conciliacao.review import FilaRevisao, linhas_de, reexportar_decisoes
 
 # --- CONFIGURAÇÃO DE DIRETÓRIOS E LOGS ---
 APP_DIR = Path.home() / ".conciliador_financeiro"
@@ -168,6 +169,11 @@ with st.sidebar:
             value="revisoes.db",
             help="Deixe vazio para desligar a persistência da fila.",
         )
+        aplicar_decisoes = st.checkbox(
+            "Aplicar decisões prévias (Aprovado / Ajustado)",
+            value=False,
+            help="Ao marcar, decisões aprovadas na fila são injetadas como matches na Fase 0 antes de qualquer heurística.",
+        )
 
     with st.expander("🧠 Pesos do Scoring"):
         p_valor = st.slider("Peso Valor", 0, 200, 100)
@@ -293,6 +299,7 @@ if st.button("🚀 Iniciar Conciliação Dinâmica", type="primary", use_contain
                     ia_confianca_min_decisao),
                 # Revisão humana (Etapa 4)
                 revisao_db=revisao_db.strip(),
+                aplicar_decisoes_revisao=aplicar_decisoes,
                 # Mapeamento de Colunas
                 coluna_data_razao=map_razao['data'],
                 coluna_valor_razao=map_razao['valor'],
@@ -411,6 +418,102 @@ if "resultado" in st.session_state:
         
         st.dataframe(df_filtered, use_container_width=True, hide_index=True)
         st.caption(f"Exibindo {len(df_filtered)} de {len(df_display)} matches.")
+
+    # ── FILA DE REVISÃO HUMANA (SUGESTÕES) ──
+    if getattr(res, "sugestoes", None):
+        st.markdown("---")
+        st.subheader("🧑‍⚖️ Fila de Revisão Humana (Sugestões para o Residual)")
+        est_rev = getattr(res, "estatisticas_revisao", {}) or {}
+
+        sr1, sr2, sr3, sr4 = st.columns(4)
+        sr1.metric("Sugestões Totais", len(res.sugestoes))
+        sr2.metric("Pendentes", est_rev.get("pendentes", len(res.sugestoes)))
+        sr3.metric("Aprovadas", est_rev.get("aprovados", 0))
+        sr4.metric("Rejeitadas", est_rev.get("rejeitados", 0))
+
+        dados_sug = []
+        for s in res.sugestoes:
+            dec = (res.decisoes_revisao or {}).get(s.chave)
+            status_txt = dec.status.title() if dec else "Aguardando revisão"
+            analista_txt = dec.analista if dec else ""
+            comentario_txt = dec.comentario if dec else ""
+            linhas_r = linhas_de(res.df_razao_normalizado, getattr(s, "indices_origem", []))
+            linhas_e = linhas_de(res.df_extrato_normalizado, getattr(s, "indices_alvo", []))
+            dados_sug.append({
+                "Ranking": getattr(s, "ranking", 0),
+                "Chave": s.chave,
+                "Tipo": getattr(s.tipo, "value", s.tipo),
+                "Origem": getattr(s, "origem", ""),
+                "Linhas Razão": ",".join(str(x) for x in linhas_r),
+                "Linhas Extrato": ",".join(str(x) for x in linhas_e),
+                "Valor Razão": getattr(s, "valor_origem", 0.0),
+                "Valor Extrato": getattr(s, "valor_alvo", 0.0),
+                "Diferença": getattr(s, "diferenca", 0.0),
+                "Score": f"{getattr(s, 'score', 0.0):.1f}%",
+                "Status": status_txt,
+                "Analista": analista_txt,
+                "Comentário": comentario_txt,
+            })
+        df_sug = pd.DataFrame(dados_sug)
+
+        col_f1, col_f2 = st.columns(2)
+        with col_f1:
+            status_filtro = st.selectbox("Filtrar por Status", ["Todos"] + sorted(df_sug["Status"].unique().tolist()), key="filtro_status_sug")
+        with col_f2:
+            tipo_filtro = st.selectbox("Filtrar por Tipo", ["Todos"] + sorted(df_sug["Tipo"].unique().tolist()), key="filtro_tipo_sug")
+
+        mask_sug = pd.Series(True, index=df_sug.index)
+        if status_filtro != "Todos":
+            mask_sug &= (df_sug["Status"] == status_filtro)
+        if tipo_filtro != "Todos":
+            mask_sug &= (df_sug["Tipo"] == tipo_filtro)
+
+        st.dataframe(df_sug[mask_sug], use_container_width=True, hide_index=True)
+
+        banco_fila = getattr(getattr(res, "config", None), "revisao_db", "") or ""
+        if banco_fila:
+            with st.expander("✍️ Registrar Decisão do Analista", expanded=False):
+                with st.form("form_decisao_analista"):
+                    chaves_disp = df_sug["Chave"].tolist()
+                    def _formato_chave(ch):
+                        item = df_sug[df_sug["Chave"] == ch].iloc[0]
+                        return f"#{item['Ranking']} [{item['Tipo']}] Razão: R$ {item['Valor Razão']:.2f} ↔ Extrato: R$ {item['Valor Extrato']:.2f} (Status: {item['Status']}) — Chave: {ch}"
+
+                    chave_escolhida = st.selectbox("Selecione a Sugestão", chaves_disp, format_func=_formato_chave)
+                    col_d1, col_d2 = st.columns(2)
+                    with col_d1:
+                        novo_status = st.selectbox("Decisão", ["aprovado", "rejeitado", "ajustado", "pendente"])
+                    with col_d2:
+                        analista_nome = st.text_input("Identificação do Analista", value="Analista")
+
+                    comentario_decisao = st.text_input("Justificativa / Comentário", value="")
+                    ajuste_json_str = st.text_input("Ajuste JSON (ex: {'linhas_extrato': [3, 4]} - exigido se 'ajustado')", value="")
+
+                    btn_salvar = st.form_submit_button("💾 Salvar Decisão")
+                    if btn_salvar:
+                        if novo_status in ("aprovado", "rejeitado", "ajustado") and not analista_nome.strip():
+                            st.error("Informe a identificação do analista.")
+                        elif novo_status == "ajustado" and not ajuste_json_str.strip():
+                            st.error("O status 'ajustado' exige conteúdo no campo Ajuste JSON.")
+                        else:
+                            try:
+                                import json
+                                ajuste_dict = json.loads(ajuste_json_str) if ajuste_json_str.strip() else None
+                                with FilaRevisao(banco_fila, hash_razao=res.hash_razao, hash_extrato=res.hash_extrato) as fila:
+                                    reg_atualizado = fila.decidir(
+                                        chave_escolhida,
+                                        novo_status,
+                                        analista=analista_nome.strip(),
+                                        comentario=comentario_decisao.strip(),
+                                        ajuste=ajuste_dict,
+                                    )
+                                    if path_saida and Path(path_saida).exists():
+                                        reexportar_decisoes(path_saida, fila)
+                                    res.decisoes_revisao[chave_escolhida] = reg_atualizado
+                                st.success(f"Decisão '{novo_status}' salva com sucesso para {chave_escolhida}!")
+                                st.rerun()
+                            except Exception as e_dec:
+                                st.error(f"Erro ao salvar decisão: {e_dec}")
 
     # Download
     st.markdown("---")

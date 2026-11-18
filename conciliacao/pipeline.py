@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
@@ -145,6 +146,11 @@ class PipelineConciliacao:
         # Guardamos os DataFrames tal como carregados
         df_razao_normalizado   = df_razao_ia.copy()
         df_extrato_normalizado = df_extrato_ia.copy()
+
+        # Etapa 4: Aplicação de decisões prévias da revisão humana (aprovado/ajustado)
+        df_razao, df_extrato = self._aplicar_decisoes_revisao(
+            df_razao, df_extrato, hash_razao, hash_extrato
+        )
 
         # --- PARALELIZAÇÃO POR PERÍODOS ---
         # Se n_threads > 1 e houver volume suficiente, dividimos a carga.
@@ -445,6 +451,210 @@ class PipelineConciliacao:
             estatisticas.get("erros", 0),
             estatisticas.get("custo_estimado_usd"),
         )
+
+    def _aplicar_decisoes_revisao(
+        self,
+        df_razao: pd.DataFrame,
+        df_extrato: pd.DataFrame,
+        hash_razao: str,
+        hash_extrato: str,
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """
+        Etapa 4: aplica decisões humanas prévias ('aprovado' e 'ajustado')
+        como matches legítimos no motor (Fase 0).
+
+        Isso fecha o ciclo Human-in-the-Loop: lançamentos que o analista
+        aprovou na fila de revisão são travados como conciliados antes de
+        qualquer algoritmo heurístico rodar. Os lançamentos envolvidos são
+        removidos dos pendentes que seguem para as fases 1-5, evitando
+        conflitos e garantindo que não reapareçam como sugestões.
+        """
+        cfg = self.config
+        if not getattr(cfg, "aplicar_decisoes_revisao", True):
+            return df_razao, df_extrato
+
+        caminho_db = (getattr(cfg, "revisao_db", "") or "").strip()
+        if not caminho_db or not Path(caminho_db).exists():
+            return df_razao, df_extrato
+
+        from conciliacao.review import FilaRevisao
+        from conciliacao.review.store import _normalizar_linhas
+
+        try:
+            with FilaRevisao(caminho_db, hash_razao=hash_razao, hash_extrato=hash_extrato) as fila:
+                decididas = fila.decididas()
+        except Exception as exc:
+            self._avisos.append(
+                f"[Revisão] Falha ao ler decisões prévias de '{caminho_db}': {exc}. "
+                "A conciliação prosseguirá sem aplicar decisões humanas prévias."
+            )
+            logger.warning("Falha ao ler decisões prévias da fila: %s", exc)
+            return df_razao, df_extrato
+
+        if not decididas:
+            return df_razao, df_extrato
+
+        # Mapeamento de _linha_excel para índice interno do DataFrame
+        map_linha_r: dict[int, int] = {}
+        if "_linha_excel" in df_razao.columns:
+            for idx, row in df_razao.iterrows():
+                try:
+                    map_linha_r[int(row["_linha_excel"])] = idx
+                except (TypeError, ValueError):
+                    pass
+        else:
+            map_linha_r = {idx + 2: idx for idx in df_razao.index}
+
+        map_linha_e: dict[int, int] = {}
+        if "_linha_excel" in df_extrato.columns:
+            for idx, row in df_extrato.iterrows():
+                try:
+                    map_linha_e[int(row["_linha_excel"])] = idx
+                except (TypeError, ValueError):
+                    pass
+        else:
+            map_linha_e = {idx + 2: idx for idx in df_extrato.index}
+
+        indices_utilizados_r: set[int] = set()
+        indices_utilizados_e: set[int] = set()
+        matches_revisao: list[ResultadoMatch] = []
+        tempo_inicio_rev = time.time()
+
+        def _obter_linha_excel(df: pd.DataFrame, idx: int) -> int:
+            if "_linha_excel" in df.columns and idx in df.index:
+                try:
+                    return int(df.at[idx, "_linha_excel"])
+                except (TypeError, ValueError):
+                    pass
+            return idx + 2
+
+        for reg in decididas:
+            if reg.status not in ("aprovado", "ajustado"):
+                continue
+
+            # Determina as linhas (com suporte a ajuste se status == ajustado)
+            linhas_r: list[int] | None = None
+            linhas_e: list[int] | None = None
+
+            if reg.status == "ajustado" and isinstance(reg.ajuste, dict):
+                if "linhas_razao" in reg.ajuste:
+                    linhas_r = _normalizar_linhas(reg.ajuste["linhas_razao"])
+                elif "indices_origem" in reg.ajuste:
+                    linhas_r = sorted(set(
+                        _obter_linha_excel(df_razao, i)
+                        for i in reg.ajuste["indices_origem"]
+                    ))
+                if "linhas_extrato" in reg.ajuste:
+                    linhas_e = _normalizar_linhas(reg.ajuste["linhas_extrato"])
+                elif "indices_alvo" in reg.ajuste:
+                    linhas_e = sorted(set(
+                        _obter_linha_excel(df_extrato, i)
+                        for i in reg.ajuste["indices_alvo"]
+                    ))
+
+            if linhas_r is None:
+                linhas_r = _normalizar_linhas(reg.linhas_razao)
+            if linhas_e is None:
+                linhas_e = _normalizar_linhas(reg.linhas_extrato)
+
+            if not linhas_r or not linhas_e:
+                continue
+
+            # Verifica se todas as linhas existem nos DataFrames atuais
+            faltantes_r = [l for l in linhas_r if l not in map_linha_r]
+            faltantes_e = [l for l in linhas_e if l not in map_linha_e]
+            if faltantes_r or faltantes_e:
+                self._avisos.append(
+                    f"[Revisão] Sugestão prévia '{reg.chave}' ({reg.status}): "
+                    f"linhas ausentes no arquivo atual (Razão: {faltantes_r}, Extrato: {faltantes_e}). "
+                    "Decisão ignorada."
+                )
+                continue
+
+            idx_r = [map_linha_r[l] for l in linhas_r]
+            idx_e = [map_linha_e[l] for l in linhas_e]
+
+            # Detecção de conflito/colisão entre decisões aprovadas
+            conflito_r = [i for i in idx_r if i in indices_utilizados_r]
+            conflito_e = [i for i in idx_e if i in indices_utilizados_e]
+            if conflito_r or conflito_e:
+                self._avisos.append(
+                    f"[Revisão] Conflito de decisão: a sugestão '{reg.chave}' ({reg.status}) "
+                    f"compartilha lançamentos já conciliados por outra decisão aprovada. Decisão ignorada."
+                )
+                continue
+
+            val_origem = float(df_razao.loc[idx_r, "Valor"].sum())
+            val_alvo = float(df_extrato.loc[idx_e, "Valor"].sum())
+            diff = round(abs(val_origem - val_alvo), 2)
+
+            # Define TipoMatch
+            tipo_match = None
+            for tm in TipoMatch:
+                if tm.value == reg.tipo:
+                    tipo_match = tm
+                    break
+            if tipo_match is None:
+                if len(idx_r) == 1 and len(idx_e) == 1:
+                    tipo_match = TipoMatch.UM_PARA_UM
+                elif len(idx_r) == 1 and len(idx_e) > 1:
+                    tipo_match = TipoMatch.UM_PARA_N
+                elif len(idx_r) > 1 and len(idx_e) == 1:
+                    tipo_match = TipoMatch.N_PARA_UM
+                else:
+                    tipo_match = TipoMatch.N_PARA_M
+
+            status_rotulo = "Ajustado" if reg.status == "ajustado" else "Aprovado"
+            analista_rotulo = f" por {reg.analista}" if reg.analista else ""
+            comentario_rotulo = f": {reg.comentario}" if reg.comentario else "."
+
+            match = ResultadoMatch(
+                indices_origem=idx_r,
+                indices_alvo=idx_e,
+                valor_origem=val_origem,
+                valor_alvo=val_alvo,
+                diferenca=diff,
+                tipo_match=tipo_match,
+                fase=0,
+                score=float(reg.score or 100.0),
+                detalhes_score=f"Revisão Humana ({status_rotulo}){analista_rotulo}",
+                confianca_operacional=100.0,
+                nivel_confianca="ALTA",
+                diagnostico=f"{status_rotulo} pelo analista{analista_rotulo}",
+                nivel_risco="baixo",
+                recomendacao="aceitar",
+                justificativa=f"Decisão humana registrada na fila de revisão{comentario_rotulo}",
+                diagnostico_origem="REVISAO_HUMANA",
+            )
+
+            matches_revisao.append(match)
+            indices_utilizados_r.update(idx_r)
+            indices_utilizados_e.update(idx_e)
+
+        if matches_revisao:
+            self._matches_acumulados.extend(matches_revisao)
+            rel = RelatorioPorFase(
+                fase=0,
+                descricao="Revisão Humana (Aprovados)",
+                total_origem=len(df_razao),
+                total_alvo=len(df_extrato),
+                conciliados_origem=len(indices_utilizados_r),
+                conciliados_alvo=len(indices_utilizados_e),
+                matches_11=sum(1 for m in matches_revisao if m.tipo_match == TipoMatch.UM_PARA_UM),
+                matches_1n=sum(1 for m in matches_revisao if m.tipo_match in (TipoMatch.UM_PARA_N, TipoMatch.N_PARA_UM)),
+                matches_nm=sum(1 for m in matches_revisao if m.tipo_match == TipoMatch.N_PARA_M),
+                tempo_segundos=round(time.time() - tempo_inicio_rev, 3),
+            )
+            self._relatorios.append(rel)
+
+            df_razao = df_razao.drop(index=list(indices_utilizados_r)).copy()
+            df_extrato = df_extrato.drop(index=list(indices_utilizados_e)).copy()
+            logger.info(
+                "FASE 0: Revisão Humana - %s matches prévios aplicados (%s linhas razão, %s linhas extrato)",
+                len(matches_revisao), len(indices_utilizados_r), len(indices_utilizados_e),
+            )
+
+        return df_razao, df_extrato
 
     def _persistir_revisao(
         self,
@@ -820,9 +1030,11 @@ class PipelineConciliacao:
                 anulados_extrato_partes.append(res.df_anulados_extrato)
 
         # --- Resolução de conflitos de borda entre períodos vizinhos ---
-        matches_finais: list[ResultadoMatch] = []
-        usados_razao: set = set()
-        usados_extrato: set = set()
+        matches_finais: list[ResultadoMatch] = list(self._matches_acumulados)
+        usados_razao: set = {i for m in self._matches_acumulados for i in m.indices_origem}
+        usados_extrato: set = {i for m in self._matches_acumulados for i in m.indices_alvo}
+        relatorios_globais = list(self._relatorios) + relatorios_globais
+        avisos_globais = list(self._avisos) + avisos_globais
         n_conflitos = 0
         for m in matches_brutos:
             conflito = (any(i in usados_razao for i in m.indices_origem) or

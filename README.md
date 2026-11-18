@@ -453,11 +453,20 @@ Na próxima execução, o pipeline recarrega as decisões e a aba
 `Decidido_Em` e `Ajuste` preenchidos (rótulos exibidos: `Aprovado`,
 `Rejeitado`, `Ajustado`, `Aguardando revisão`).
 
-### Parâmetro
+### Aplicação das Decisões no Motor (Human-in-the-Loop)
+
+Ao reexecutar com `aplicar_decisoes_revisao=True` (ou marcando a opção correspondente no Streamlit ou Flet):
+1. O motor lê as decisões `aprovado` e `ajustado` registradas no banco para os mesmos arquivos;
+2. Valida as linhas correspondentes e descarta conflitos com avisos de auditoria;
+3. Injeta esses batimentos diretamente como conciliações da **Fase 0 (Revisão Humana)**;
+4. Remove os lançamentos conciliados dos pendentes antes de rodar as fases heurísticas 1 a 5, desambiguando o residual restante.
+
+### Parâmetros
 
 | Parâmetro | Padrão | Significado |
 |---|---|---|
 | `revisao_db` | `revisoes.db` | Caminho do SQLite da fila. Vazio = desligado (nenhum arquivo é criado) |
+| `aplicar_decisoes_revisao` | `False` | Injeta decisões 'aprovado'/'ajustado' como matches prévios na Fase 0 ao reexecutar |
 
 Falhas ao gravar (caminho inválido, permissão) viram aviso em
 `Avisos_Auditoria` e a execução segue normalmente: a persistência nunca

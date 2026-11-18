@@ -31,6 +31,7 @@ from conciliacao.review.store import (
     linhas_de,
 )
 from conciliacao.review.fila import FilaRevisao
+from conciliacao.review.excel import reexportar_decisoes
 
 __all__ = [
     "FilaRevisao",
@@ -41,4 +42,5 @@ __all__ = [
     "chave_sugestao",
     "exibir_status",
     "linhas_de",
+    "reexportar_decisoes",
 ]
